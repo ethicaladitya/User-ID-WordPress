@@ -4,7 +4,7 @@
  * Plugin URI: https://wordpress.org/plugins/user-id/
  * Description: A powerful developer and support toolkit to inspect users, track logins, securely impersonate users, and display user IDs.
  * Author: Aditya Shah
- * Version: 2.0.1
+ * Version: 2.0.2
  * Author URI: https://theadityashah.com
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -19,7 +19,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants.
-define('USER_ID_VERSION', '2.0.1');
+define('USER_ID_VERSION', '2.0.2');
 define('USER_ID_FILE', __FILE__);
 define('USER_ID_DIR', plugin_dir_path(__FILE__));
 define('USER_ID_URL', plugin_dir_url(__FILE__));
