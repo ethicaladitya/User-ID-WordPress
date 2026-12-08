@@ -67,6 +67,9 @@ class User_ID_Plugin {
 	public function check_db_version() {
 		if ( get_option( 'user_id_db_version' ) !== USER_ID_VERSION ) {
 			self::activate();
+			if ( class_exists( 'User_ID_Impersonation' ) ) {
+				User_ID_Impersonation::cleanup_legacy_data();
+			}
 			update_option( 'user_id_db_version', USER_ID_VERSION );
 		}
 	}

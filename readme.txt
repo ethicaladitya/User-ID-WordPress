@@ -5,24 +5,24 @@ Tags: user id, debug, developer tools, impersonate, activity log
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.0.1
+Stable tag: 2.0.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-A powerful WordPress user manager to impersonate users, track activity logs, debug meta, and find user IDs. The ultimate user support toolkit.
+Find any user's ID, inspect their meta, logins and activity, and log in as them to see what they see. A support and debug toolkit.
 
 == Description ==
 
-User ID has evolved from a simple column displaying user IDs into the **most comprehensive Support and Debug Toolkit** for WordPress available. Whether you are a site administrator, support staff, or developer, this plugin equips you with everything needed to inspect, track, impersonate, and debug WordPress users efficiently.
+User ID started as a simple column showing user IDs and is now a small support and debug toolkit for WordPress. If you run a site, do support or build on WordPress, it helps you find a user, see what is stored on their account, check their recent logins and activity, and log in as them to reproduce a problem.
 
-While preserving the core lightweight "User ID" column in the Users table and the `[user-id]` shortcode for complete backward compatibility, the 2.0.0 update introduces powerful, modular features designed to supercharge your WordPress user management workflow.
+While preserving the core lightweight "User ID" column in the Users table and the `[user-id]` shortcode for complete backward compatibility, version 2.0 adds the tools below.
 
 ### Core Features
 
 * **User ID Column**: Instantly see and copy User IDs directly from the WordPress Users table. Stop searching for ways to find WordPress user IDs.
 * **Deep User Search**: Stop relying on basic wp-admin search. Our advanced search interface is capable of searching users by ID, email, username, and even hidden user meta values inside the `wp_usermeta` table.
 * **WordPress User Inspector**: A detailed view of any user account exhibiting basic information, a full list of their capabilities, and a raw User Meta table viewer to debug exactly what custom fields a user has attached.
-* **Secure User Impersonation**: Need to test what a specific user is experiencing? Securely log in as any user (impersonate user) with a single click, without needing their password. Includes a persistent return-to-admin button and logs the action for security.
+* **Login as User**: See exactly what a user sees by logging in as them with one click, without their password. A red banner and an admin-bar link take you back to your own account, and every switch is logged. Administrators can't be impersonated, and on multisite only super admins can use it.
 * **User Activity Log & Login Tracker**: Keep track of user history. View log entries of when users log in, log out, update their profiles, or change passwords. View the last 10 logins directly on their User Debug pane.
 * **Support Mode**: An optional setting that enables a quick-access "User Debug" dropdown in the WordPress Admin Bar, improving support agent efficiency.
 
@@ -48,11 +48,33 @@ Yes! Backward compatibility is guaranteed. The shortcode `[user-id]` will contin
 
 Navigate to Tools &rarr; User Debug. Use the **Deep User Search** box and simply enter the meta value you're looking for. The system will search standard fields first, and if nothing is found, it will deep-dive into the usermeta table.
 
-= Is impersonation secure? =
+= Who can use Login as User, and who can be impersonated? =
 
-Yes. Only users with `manage_options` (typically Administrators) can use the impersonation feature. Super Admins on Multisite and other Administrators cannot be impersonated to prevent privilege escalation.
+On a single site, administrators (users with `manage_options` who can edit the user). On multisite, only super admins. Nobody can impersonate an administrator, a super admin, or a user who has any capability the person switching doesn't have. Each switch and return is recorded in the user's activity log. Developers can narrow this further with the `user_id_can_impersonate` filter.
+
+= How do I get back to my own account? =
+
+Click "Return to Admin Account" in the red banner at the bottom of the page or in the admin bar. Logging out also ends the impersonation.
+
+= How do I show a member's ID on their BuddyPress profile? =
+
+The `[user-id]` shortcode shows the ID of whoever is logged in, not the profile being viewed. To show the profile owner's ID, add this to a small custom plugin or your child theme's functions.php:
+
+`add_action( 'bp_before_member_header_meta', function () { echo '<span class="member-user-id">User ID: ' . (int) bp_displayed_user_id() . '</span>'; } );`
+
+= Why does the login history show my proxy's IP address? =
+
+By default the plugin records the connecting IP address only, because headers like X-Forwarded-For can be set by anyone. If your site is behind a proxy or CDN that sets them, add `add_filter( 'user_id_trust_proxy_headers', '__return_true' );`.
 
 == Changelog ==
+
+= 2.0.2 =
+* Security: on multisite, only super admins can use Login as User. Before, a site administrator could log in as a user who was an administrator of another site in the network.
+* Security: Login as User now refuses any user who has a capability you don't have.
+* Fix: "Return to Admin Account" now appears after Login as User (it was missing, so you had to log out).
+* Fix: the admin styles and copy-ID button script are included in the plugin again.
+* Fix: login history records the connecting IP; proxy headers only with the `user_id_trust_proxy_headers` filter.
+* Cleanup: removes leftover impersonation data from 2.0.1 on update.
 
 = 2.0.1 =
 * Tested with WordPress 7.1.
@@ -71,6 +93,9 @@ Yes. Only users with `manage_options` (typically Administrators) can use the imp
 * Initial Release. Shows user ID in front-end using shortcode. Displays User ID in Admin Panel.
 
 == Upgrade Notice ==
+
+= 2.0.2 =
+Security fix for Login as User on multisite, and the Return to Admin link works again. Update recommended.
 
 = 2.0.1 =
 Maintenance release — tested with WordPress 7.1. The minimum PHP version is now 7.4.

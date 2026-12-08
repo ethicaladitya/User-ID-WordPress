@@ -76,15 +76,27 @@ class User_ID_Login_Tracker {
 	 */
 	private function get_client_ip() {
 		$ip = 'Unknown';
-		$server_headers = array(
-			'HTTP_CLIENT_IP',
-			'HTTP_X_FORWARDED_FOR',
-			'HTTP_X_FORWARDED',
-			'HTTP_X_CLUSTER_CLIENT_IP',
-			'HTTP_FORWARDED_FOR',
-			'HTTP_FORWARDED',
-			'REMOTE_ADDR'
-		);
+		$server_headers = array( 'REMOTE_ADDR' );
+
+		/**
+		 * Filters whether to read the visitor IP from proxy headers (X-Forwarded-For and similar).
+		 *
+		 * Off by default: any visitor can send these headers, so they are only trustworthy when the site sits
+		 * behind a proxy or CDN that sets them. Return true on such a site.
+		 *
+		 * @param bool $trust Default false.
+		 */
+		if ( apply_filters( 'user_id_trust_proxy_headers', false ) ) {
+			$server_headers = array(
+				'HTTP_CLIENT_IP',
+				'HTTP_X_FORWARDED_FOR',
+				'HTTP_X_FORWARDED',
+				'HTTP_X_CLUSTER_CLIENT_IP',
+				'HTTP_FORWARDED_FOR',
+				'HTTP_FORWARDED',
+				'REMOTE_ADDR',
+			);
+		}
 		foreach ( $server_headers as $header ) {
 			if ( ! empty( $_SERVER[ $header ] ) ) {
 				$ip_list = explode( ',', sanitize_text_field( wp_unslash( $_SERVER[ $header ] ) ) );
