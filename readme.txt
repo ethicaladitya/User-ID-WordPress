@@ -54,7 +54,7 @@ On a single site, administrators (users with `manage_options` who can edit the u
 
 = How do I get back to my own account? =
 
-Click "Return to Admin Account" in the red banner at the bottom of the page or in the admin bar. Logging out also ends the impersonation.
+Click "Return to Admin Account" in the red banner at the bottom of the page or in the admin bar. Logging out also ends the impersonation, and it ends by itself after 2 hours (change it with the `user_id_impersonation_lifetime` filter); then just log in again. The way back only works while your own login is still valid: if your password is reset or you are logged out everywhere in the meantime, Return logs you out instead.
 
 = How do I show a member's ID on their BuddyPress profile? =
 
@@ -71,7 +71,8 @@ By default the plugin records the connecting IP address only, because headers li
 = 2.0.2 =
 * Security: on multisite, only super admins can use Login as User. Before, a site administrator could log in as a user who was an administrator of another site in the network.
 * Security: Login as User now refuses any user who has a capability you don't have.
-* Fix: "Return to Admin Account" now appears after Login as User (it was missing, so you had to log out).
+* Fix: "Return to Admin Account" now appears after Login as User (it was missing, so you had to log out). It takes you back to your own login session, and only while that session is still valid.
+* Change: Login as User sessions end after 2 hours (`user_id_impersonation_lifetime` filter).
 * Fix: the admin styles and copy-ID button script are included in the plugin again.
 * Fix: login history records the connecting IP; proxy headers only with the `user_id_trust_proxy_headers` filter.
 * Cleanup: removes leftover impersonation data from 2.0.1 on update.

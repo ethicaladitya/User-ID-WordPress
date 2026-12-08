@@ -6,10 +6,13 @@
  *
  * Rules (2.0.2):
  * - On multisite only super admins can switch, because a site's own administrators can't manage network users.
- * - The impersonator must be able to edit the target user (core `edit_user`), and the target may not hold any
+ * - The impersonator must be able to edit the target user (core `edit_user`), and the target may not have any
  *   capability the impersonator lacks, so switching never grants more than the impersonator already has.
  * - Administrators, super admins and yourself are never targets.
- * - The original admin's ID is stored only in the new login session (server side), never in user meta.
+ * - The admin's own login session is kept. Its token stays only in the admin's browser (an HttpOnly cookie);
+ *   the impersonation session stores the admin's ID and a hash of that token. Return works only while that
+ *   admin session is still valid, so a password reset or "log out everywhere" also ends the way back.
+ * - Impersonation sessions are short (2 hours by default).
  *
  * @package User_ID
  */
@@ -26,6 +29,11 @@ class User_ID_Impersonation {
 	const SESSION_KEY = 'user_id_original_admin_id';
 
 	/**
+	 * Session key for the hash of the admin's own session token.
+	 */
+	const TOKEN_HASH_KEY = 'user_id_original_admin_token';
+
+	/**
 	 * Constructor.
 	 */
 	public function __construct() {
@@ -36,8 +44,19 @@ class User_ID_Impersonation {
 		add_action( 'init', array( $this, 'handle_return_request' ) );
 
 		add_action( 'admin_bar_menu', array( $this, 'add_impersonation_notice_admin_bar' ), 999 );
+		add_action( 'wp_enqueue_scripts', array( $this, 'enqueue_banner_style' ) );
+		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_banner_style' ) );
 		add_action( 'wp_footer', array( $this, 'impersonation_warning_banner' ) );
 		add_action( 'admin_notices', array( $this, 'impersonation_warning_banner' ) );
+	}
+
+	/**
+	 * Name of the cookie that holds the admin's own session token while impersonating.
+	 *
+	 * @return string
+	 */
+	private static function return_cookie_name() {
+		return 'user_id_return_' . COOKIEHASH;
 	}
 
 	/**
@@ -77,17 +96,16 @@ class User_ID_Impersonation {
 			return false;
 		}
 
-		// The target may not hold any capability the impersonator lacks (custom roles with high capabilities).
-		// Compared on the stored capabilities, because core maps some (manage_links) to "no" for everyone.
-		// Super admins can do everything already, so they skip this.
+		// The target may not have any capability the impersonator lacks (custom roles with high capabilities).
+		// Both sides go through core's capability checks, so meta-capability mapping and user_has_cap filters
+		// apply to them alike. Super admins can do everything already, so they skip this.
 		if ( ! ( is_multisite() && is_super_admin() ) ) {
-			$own      = array_filter( (array) wp_get_current_user()->allcaps );
 			$wp_roles = wp_roles();
 			foreach ( array_keys( array_filter( (array) $target_user->allcaps ) ) as $cap ) {
 				if ( $wp_roles->is_role( $cap ) ) {
 					continue; // Role names appear in allcaps; they are not capabilities.
 				}
-				if ( empty( $own[ $cap ] ) ) {
+				if ( user_can( $target_user, $cap ) && ! current_user_can( $cap ) ) {
 					return false;
 				}
 			}
@@ -105,26 +123,32 @@ class User_ID_Impersonation {
 	}
 
 	/**
+	 * The current login session, if the current user is logged in.
+	 *
+	 * @return array|null
+	 */
+	private function current_session() {
+		if ( ! is_user_logged_in() ) {
+			return null;
+		}
+		$token = wp_get_session_token();
+		if ( '' === $token ) {
+			return null;
+		}
+		$session = WP_Session_Tokens::get_instance( get_current_user_id() )->get( $token );
+		return is_array( $session ) ? $session : null;
+	}
+
+	/**
 	 * Original admin ID if the current login session is an impersonation.
 	 *
 	 * @return int Original admin ID, or 0 if not impersonating.
 	 */
 	public function get_original_admin_id() {
-		if ( ! is_user_logged_in() ) {
-			return 0;
-		}
-
-		$token = wp_get_session_token();
-		if ( '' === $token ) {
-			return 0;
-		}
-
-		$session = WP_Session_Tokens::get_instance( get_current_user_id() )->get( $token );
-
-		if ( is_array( $session ) && ! empty( $session[ self::SESSION_KEY ] ) ) {
+		$session = $this->current_session();
+		if ( $session && ! empty( $session[ self::SESSION_KEY ] ) ) {
 			return (int) $session[ self::SESSION_KEY ];
 		}
-
 		return 0;
 	}
 
@@ -156,29 +180,25 @@ class User_ID_Impersonation {
 	}
 
 	/**
-	 * Start a new login session for a user and set its cookies.
+	 * Set or clear the cookie holding the admin's own session token.
 	 *
-	 * @param int   $user_id User to log in.
-	 * @param array $extra   Extra data stored in the session.
+	 * @param string $token Admin session token, or '' to clear.
 	 */
-	private function log_in_as( $user_id, $extra = array() ) {
-		// Same lifetime core gives a login without "Remember me" (core's own filter, applied as core does).
+	private function set_return_cookie( $token ) {
+		// Respect sites that stop core's auth cookies (core filter, same arguments core passes where it can).
 		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-		$expiration = time() + (int) apply_filters( 'auth_cookie_expiration', 2 * DAY_IN_SECONDS, $user_id, false );
-
-		$manager = WP_Session_Tokens::get_instance( $user_id );
-		$token   = $manager->create( $expiration );
-
-		if ( $extra ) {
-			$session = $manager->get( $token );
-			if ( is_array( $session ) ) {
-				$manager->update( $token, array_merge( $session, $extra ) );
-			}
+		if ( ! apply_filters( 'send_auth_cookies', true, 0, 0, get_current_user_id(), '', $token ) ) {
+			return;
 		}
-
-		wp_clear_auth_cookie();
-		wp_set_auth_cookie( $user_id, false, '', $token );
-		wp_set_current_user( $user_id );
+		$secure = is_ssl();
+		if ( '' === $token ) {
+			setcookie( self::return_cookie_name(), ' ', time() - YEAR_IN_SECONDS, COOKIEPATH, COOKIE_DOMAIN, $secure, true );
+			if ( COOKIEPATH !== SITECOOKIEPATH ) {
+				setcookie( self::return_cookie_name(), ' ', time() - YEAR_IN_SECONDS, SITECOOKIEPATH, COOKIE_DOMAIN, $secure, true );
+			}
+			return;
+		}
+		setcookie( self::return_cookie_name(), $token, 0, COOKIEPATH, COOKIE_DOMAIN, $secure, true );
 	}
 
 	/**
@@ -210,14 +230,36 @@ class User_ID_Impersonation {
 			wp_die( esc_html__( 'You cannot impersonate this user.', 'user-id' ), 403 );
 		}
 
-		$admin_id = get_current_user_id();
+		$admin_id    = get_current_user_id();
+		$admin_token = wp_get_session_token();
+		if ( '' === $admin_token ) {
+			wp_die( esc_html__( 'No valid admin session found.', 'user-id' ), 403 );
+		}
 
 		do_action( 'user_id_activity', $target_user_id, 'impersonation_start', sprintf( 'Admin %d started impersonating User %d', $admin_id, $target_user_id ) );
 
-		// End the admin's own session rather than leave it valid in the background.
-		wp_destroy_current_session();
+		/**
+		 * Filters how long a Login as User session lasts, in seconds.
+		 *
+		 * @param int $lifetime Default 2 hours.
+		 */
+		$lifetime = max( 60, (int) apply_filters( 'user_id_impersonation_lifetime', 2 * HOUR_IN_SECONDS ) );
 
-		$this->log_in_as( $target_user_id, array( self::SESSION_KEY => $admin_id ) );
+		$manager = WP_Session_Tokens::get_instance( $target_user_id );
+		$token   = $manager->create( time() + $lifetime );
+		$session = $manager->get( $token );
+		if ( ! is_array( $session ) ) {
+			wp_die( esc_html__( 'Could not start the session.', 'user-id' ), 500 );
+		}
+		$session[ self::SESSION_KEY ]    = $admin_id;
+		$session[ self::TOKEN_HASH_KEY ] = hash( 'sha256', $admin_token );
+		$manager->update( $token, $session );
+
+		// The admin's own session stays valid; only its token goes into an HttpOnly cookie for the way back.
+		$this->set_return_cookie( $admin_token );
+		wp_clear_auth_cookie();
+		wp_set_auth_cookie( $target_user_id, false, '', $token );
+		wp_set_current_user( $target_user_id );
 
 		wp_safe_redirect( home_url( '/' ) );
 		exit;
@@ -236,18 +278,33 @@ class User_ID_Impersonation {
 			wp_die( esc_html__( 'Security check failed.', 'user-id' ), 403 );
 		}
 
-		$admin_id = $this->get_original_admin_id();
+		$session  = $this->current_session();
+		$admin_id = ( $session && ! empty( $session[ self::SESSION_KEY ] ) ) ? (int) $session[ self::SESSION_KEY ] : 0;
 		$admin    = $admin_id ? get_userdata( $admin_id ) : false;
 
-		if ( ! $admin ) {
-			wp_die( esc_html__( 'No valid admin session found.', 'user-id' ), 403 );
-		}
+		$cookie      = self::return_cookie_name();
+		$admin_token = isset( $_COOKIE[ $cookie ] ) ? sanitize_text_field( wp_unslash( $_COOKIE[ $cookie ] ) ) : '';
+
+		// The admin's own session must still be valid: a password reset or "log out everywhere" ends the way back.
+		$valid = $admin
+			&& '' !== $admin_token
+			&& ! empty( $session[ self::TOKEN_HASH_KEY ] )
+			&& hash_equals( (string) $session[ self::TOKEN_HASH_KEY ], hash( 'sha256', $admin_token ) )
+			&& WP_Session_Tokens::get_instance( $admin_id )->verify( $admin_token );
 
 		$target_user_id = get_current_user_id();
 
-		// End the impersonation session, then give the admin a fresh one.
+		// The impersonation session ends either way.
 		wp_destroy_current_session();
-		$this->log_in_as( $admin_id );
+		wp_clear_auth_cookie();
+		$this->set_return_cookie( '' );
+
+		if ( ! $valid ) {
+			wp_die( esc_html__( 'Your admin session has ended, so you have been logged out. Log in again.', 'user-id' ), 403 );
+		}
+
+		wp_set_auth_cookie( $admin_id, false, '', $admin_token );
+		wp_set_current_user( $admin_id );
 
 		do_action( 'user_id_activity', $target_user_id, 'impersonation_end', sprintf( 'Admin %d stopped impersonating User %d', $admin_id, $target_user_id ) );
 
@@ -293,6 +350,25 @@ class User_ID_Impersonation {
 	}
 
 	/**
+	 * Styles for the impersonation banner, only while impersonating.
+	 */
+	public function enqueue_banner_style() {
+		if ( ! $this->get_original_admin_id() ) {
+			return;
+		}
+		wp_register_style( 'user-id-impersonation', false, array(), USER_ID_VERSION );
+		wp_enqueue_style( 'user-id-impersonation' );
+		wp_add_inline_style(
+			'user-id-impersonation',
+			'#user-id-impersonation-banner{position:fixed;bottom:0;left:0;right:0;background:#d63638;color:#fff;text-align:center;padding:10px;z-index:999999;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen-Sans,Ubuntu,Cantarell,"Helvetica Neue",sans-serif}'
+			. '#user-id-impersonation-banner p{margin:0;font-size:14px;font-weight:600}'
+			. '#user-id-impersonation-banner a{color:#fff;text-decoration:underline;margin-left:15px}'
+			. '#wpadminbar .user-id-warning-menu{background:#d63638!important}'
+			. '#wpadminbar .user-id-warning-menu .ab-item{color:#fff!important}'
+		);
+	}
+
+	/**
 	 * Add floating warning banner.
 	 */
 	public function impersonation_warning_banner() {
@@ -302,24 +378,6 @@ class User_ID_Impersonation {
 
 		$current_user = wp_get_current_user();
 		?>
-		<style>
-			#user-id-impersonation-banner {
-				position: fixed;
-				bottom: 0;
-				left: 0;
-				right: 0;
-				background: #d63638;
-				color: #fff;
-				text-align: center;
-				padding: 10px;
-				z-index: 999999;
-				font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen-Sans, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
-			}
-			#user-id-impersonation-banner p { margin: 0; font-size: 14px; font-weight: 600; }
-			#user-id-impersonation-banner a { color: #fff; text-decoration: underline; margin-left:15px; }
-			#wpadminbar .user-id-warning-menu { background: #d63638 !important; }
-			#wpadminbar .user-id-warning-menu .ab-item { color: #fff !important; }
-		</style>
 		<div id="user-id-impersonation-banner">
 			<p>
 				<?php
@@ -333,11 +391,18 @@ class User_ID_Impersonation {
 	}
 
 	/**
-	 * Remove what 2.0.1 left behind: the `_user_id_impersonated_by` user meta flag (trusted by its return handler)
-	 * and session rows it wrote without an expiration (they cause PHP warnings in core).
+	 * Remove what 2.0.1 left behind, once per network: the `_user_id_impersonated_by` user meta flag (trusted by
+	 * its return handler) and its impersonation markers on sessions. Rows 2.0.1 wrote without an expiration are
+	 * dropped (they cause PHP warnings in core); from any other session the 2.0.1 marker is removed, since 2.0.2
+	 * only trusts sessions it started itself.
 	 */
 	public static function cleanup_legacy_data() {
 		global $wpdb;
+
+		if ( get_site_option( 'user_id_legacy_cleanup_202' ) ) {
+			return;
+		}
+		update_site_option( 'user_id_legacy_cleanup_202', 1 );
 
 		delete_metadata( 'user', 0, '_user_id_impersonated_by', '', true );
 
@@ -354,13 +419,17 @@ class User_ID_Impersonation {
 			if ( ! is_array( $sessions ) ) {
 				continue;
 			}
-			$clean = array_filter(
-				$sessions,
-				function ( $session ) {
-					return is_array( $session ) && isset( $session['expiration'] );
+			$clean = array();
+			foreach ( $sessions as $verifier => $session ) {
+				if ( ! is_array( $session ) || ! isset( $session['expiration'] ) ) {
+					continue;
 				}
-			);
-			if ( count( $clean ) !== count( $sessions ) ) {
+				if ( isset( $session[ self::SESSION_KEY ] ) && ! isset( $session[ self::TOKEN_HASH_KEY ] ) ) {
+					unset( $session[ self::SESSION_KEY ] );
+				}
+				$clean[ $verifier ] = $session;
+			}
+			if ( $clean !== $sessions ) {
 				if ( $clean ) {
 					update_user_meta( (int) $user_id, 'session_tokens', $clean );
 				} else {

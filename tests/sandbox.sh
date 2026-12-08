@@ -44,7 +44,7 @@ DEST="$SB/wordpress/wp-content/plugins/user-id"
 if [[ "$SRC" == *.zip ]]; then unzip -q -o "$SRC" -d "$SB/wordpress/wp-content/plugins/"
 else
   mkdir -p "$DEST"
-  (cd "$SRC" && git ls-files -co --exclude-standard 2>/dev/null || find . -type f | sed 's|^\./||') | grep -v -E '^(tests/|\.|build/)' | while read -r f; do
+  (cd "$SRC" && git ls-files -co --exclude-standard 2>/dev/null || find . -type f | sed 's|^\./||') | grep -v -E '^(tests/|\.|build/|build\.sh)' | while read -r f; do
     mkdir -p "$DEST/$(dirname "$f")"; cp "$SRC/$f" "$DEST/$f"; done
 fi
 wpq plugin activate plugin-check >/dev/null
@@ -81,7 +81,7 @@ get() { curl -s -c "$1" -b "$1" "$2"; }
 code() { curl -s -c "$1" -b "$1" -o /dev/null -w '%{http_code}' "$2"; }
 link_for() { grep -o "href=\"[^\"]*user_id_impersonate[^\"]*user=$2&[^\"]*\"" "$1" | head -1 | sed 's/href="//;s/"$//;s/&#038;/\&/g'; }
 return_link() { grep -o 'href="[^"]*user_id_action=return_to_admin[^"]*"' "$1" | head -1 | sed 's/href="//;s/"$//;s/&#038;/\&/g'; }
-whoami_() { get "$1" "$U/wp-admin/profile.php" | grep -o 'id="user_login" value="[^"]*"' | sed 's/.*value="//;s/"//'; }
+whoami_() { get "$1" "$U/wp-admin/profile.php" | grep -o 'id="user_login" value="[^"]*"' | sed 's/.*value="//;s/"//' || true; }
 
 # ---------- single site ----------
 SP="$(openssl rand -hex 12)"
@@ -126,6 +126,18 @@ pass "Return to Admin: back as admin, banner gone"
 # The old impersonation session is gone: replaying the return link must not work.
 [ "$(code "$J" "$RL")" = 403 ] || fail "return link replay not refused"
 pass "return link can't be replayed"
+# Admin sessions revoked while impersonating (password reset, "log out everywhere"): no way back.
+get "$J" "$U/wp-admin/users.php" > "$SB/users-b.html"
+code "$J" "$(link_for "$SB/users-b.html" "$ED")" >/dev/null; [ "$(whoami_ "$J")" = sam ] || fail "switch to sam failed"
+LIFE=$(wpq eval "\$m = 0; foreach ((array) get_user_meta($ED, 'session_tokens', true) as \$x) if (!empty(\$x['user_id_original_admin_id'])) \$m = \$x['expiration'] - \$x['login']; echo \$m;")
+[ "$LIFE" -gt 0 ] && [ "$LIFE" -le 7200 ] || fail "impersonation session lifetime $LIFE s (want <= 2 h)"
+pass "impersonation session lasts $LIFE s"
+RL=$(return_link <(get "$J" "$U/"))
+wpq eval "WP_Session_Tokens::get_instance(1)->destroy_all();" >/dev/null
+[ "$(code "$J" "$RL")" = 403 ] || fail "return after admin sessions were revoked not refused"
+W=$(whoami_ "$J"); [ -z "$W" ] || fail "after a refused return the browser is still logged in as '$W'"
+pass "admin sessions revoked: Return refused and the impersonation session ends (logged out)"
+login "$J" admin "$AP"
 # Jane's own normal login never sees a return link.
 JP="$(openssl rand -hex 12)"; wpq user update "$JANE" --user_pass="$JP" >/dev/null
 JJ="$SB/jar-jane"; login "$JJ" jane "$JP"
@@ -135,11 +147,14 @@ pass "the impersonated user's own login shows no return link"
 # ---------- upgrade cleanup of 2.0.1 leftovers ----------
 wpq user meta update "$ED" _user_id_impersonated_by 1 >/dev/null
 wpq eval "\$s = get_user_meta($ED, 'session_tokens', true); if (!is_array(\$s)) \$s = array(); \$s['junk'] = array('user_id_original_admin_id' => 1); update_user_meta($ED, 'session_tokens', \$s);" >/dev/null
+wpq eval "\$s = get_user_meta($ED, 'session_tokens', true); if (!is_array(\$s)) \$s = array(); \$s['old'] = array('expiration' => time() + 3600, 'login' => time(), 'user_id_original_admin_id' => 1); update_user_meta($ED, 'session_tokens', \$s);" >/dev/null
 wpq option update user_id_db_version 2.0.1 >/dev/null
+wpq option delete user_id_legacy_cleanup_202 >/dev/null || true
 code "$J" "$U/wp-admin/" >/dev/null
 [ -z "$(wpq user meta get "$ED" _user_id_impersonated_by)" ] || fail "legacy meta flag not removed on upgrade"
 wpq eval "\$s = get_user_meta($ED, 'session_tokens', true); exit( is_array(\$s) && isset(\$s['junk']) ? 1 : 0 );" || fail "junk session row not removed"
-pass "upgrade from 2.0.1 removes the meta flag and expiration-less session rows"
+wpq eval "\$s = get_user_meta($ED, 'session_tokens', true); exit( isset(\$s['old']) && !isset(\$s['old']['user_id_original_admin_id']) ? 0 : 1 );" || fail "2.0.1 marker not removed from a valid session"
+pass "upgrade from 2.0.1 removes the meta flag, expiration-less rows and 2.0.1 markers on valid sessions"
 
 LOG="$SB/wordpress/wp-content/debug.log"
 if [ -f "$LOG" ] && grep -E 'PHP (Notice|Warning|Deprecated|Fatal)' "$LOG" | grep -q -E 'plugins/user-id/|class-wp-session-tokens'; then
